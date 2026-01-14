@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>ContentGuard AI – Quality & Recovery</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;background:#0b0f17;color:#e6e8ef}
+    .wrap{max-width:1100px;margin:0 auto;padding:24px}
+    .card{background:#111827;border:1px solid #243146;border-radius:16px;padding:16px}
+    h1{margin:0 0 6px 0;font-size:20px}
+    .sub{margin:0 0 16px 0;color:#aab3c5;font-size:13px;line-height:1.4}
+    textarea{width:100%;min-height:130px;background:#0b1220;color:#e6e8ef;border:1px solid #243146;border-radius:12px;padding:12px;resize:vertical}
+    .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+    button{background:#7c3aed;color:white;border:0;border-radius:12px;padding:10px 14px;font-weight:600;cursor:pointer}
+    button.secondary{background:#1f2937;border:1px solid #243146}
+    button:disabled{opacity:.6;cursor:not-allowed}
+    .pill{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;background:#0b1220;border:1px solid #243146;color:#aab3c5;font-size:12px}
+    table{width:100%;border-collapse:collapse;margin-top:14px}
+    th,td{border-bottom:1px solid #243146;padding:10px 8px;font-size:13px;vertical-align:top}
+    th{color:#aab3c5;font-weight:700;text-align:left}
+    a{color:#93c5fd;text-decoration:none}
+    a:hover{text-decoration:underline}
+    .risk{font-weight:700}
+    .risk.Safe{color:#34d399}
+    .risk.Medium{color:#fbbf24}
+    .risk.High{color:#fb7185}
+    .muted{color:#aab3c5}
+    .grid{display:grid;grid-template-columns:1fr;gap:12px;margin-top:12px}
+    @media(min-width:960px){.grid{grid-template-columns:1.2fr .8fr}}
+    .detail{white-space:pre-wrap}
+    .k{color:#aab3c5}
+    .v{color:#e6e8ef;font-weight:600}
+    .small{font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>ContentGuard AI</h1>
+      <p class="sub">Paste up to 50 URLs, scan content, get quality scores + rewrite suggestions, and export CSV.</p>
+      <div class="grid">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <span class="pill" id="status">Idle</span>
+            <div class="row">
+              <button class="secondary" id="btnSample">Load sample</button>
+              <button id="btnScan">Scan URLs</button>
+              <button class="secondary" id="btnCsv" disabled>Download CSV</button>
+            </div>
+          </div>
+          <textarea id="urls" placeholder="One URL per line..."></textarea>
+          <div id="summary" class="muted small" style="margin-top:10px"></div>
+          <div style="overflow:auto">
+            <table id="tbl" style="display:none">
+              <thead>
+                <tr>
+                  <th style="min-width:260px">URL</th>
+                  <th>Score</th>
+                  <th>Risk</th>
+                  <th>Word Count</th>
+                  <th style="min-width:260px">Top Issues</th>
+                </tr>
+              </thead>
+              <tbody id="tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <span class="pill">Page detail</span>
+            <button class="secondary" id="btnClearDetail">Clear</button>
+          </div>
+          <div id="detail" class="detail muted">Select a row to view details.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const statusEl = $("status");
+  const urlsEl = $("urls");
+  const btnScan = $("btnScan");
+  const btnCsv = $("btnCsv");
+  const btnSample = $("btnSample");
+  const tbl = $("tbl");
+  const tbody = $("tbody");
+  const detail = $("detail");
+  const summary = $("summary");
+  const btnClearDetail = $("btnClearDetail");
+
+  let lastResults = [];
+
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  function parseUrls() {
+    return (urlsEl.value || "")
+      .split("\n")
+      .map(s => s.trim())
+      .filter(Boolean);
+  }
+
+  function renderTable(results) {
+    tbody.innerHTML = "";
+    results.forEach((r, idx) => {
+      const tr = document.createElement("tr");
+      tr.style.cursor = "pointer";
+      tr.addEventListener("click", () => renderDetail(r));
+      const issues = (r.reasons || []).slice(0, 3).join(" • ");
+      tr.innerHTML = `
+        <td><a href="${r.url}" target="_blank" rel="noopener">${escapeHtml(shorten(r.url, 52))}</a><div class="muted small">${escapeHtml(shorten(r.title || "", 70))}</div></td>
+        <td><span class="v">${r.score ?? "-"}</span></td>
+        <td><span class="risk ${r.risk}">${r.risk || "-"}</span></td>
+        <td>${r.metrics?.wordCount ?? "-"}</td>
+        <td class="muted">${escapeHtml(issues || (r.ok ? "" : (r.error || "")))}</td>
+      `;
+      tbody.appendChild(tr);
+    });
+    tbl.style.display = results.length ? "table" : "none";
+  }
+
+  function renderDetail(r) {
+    if (!r) {
+      detail.textContent = "Select a row to view details.";
+      return;
+    }
+    const m = r.metrics || {};
+    const s = (r.suggestions || []).map(x => `• ${x}`).join("\n");
+    const rs = (r.reasons || []).map(x => `• ${x}`).join("\n");
+    const lines = [
+      `URL: ${r.url}`,
+      `Title: ${r.title || "-"}`,
+      ``,
+      `Score: ${r.score ?? "-"}`,
+      `Risk: ${r.risk || "-"}`,
+      ``,
+      `Metrics:`,
+      `- wordCount: ${m.wordCount ?? "-"}`,
+      `- uniqueWordRatio: ${m.uniqueWordRatio ?? "-"}`,
+      `- paragraphs: ${m.paragraphs ?? "-"}`,
+      `- avgParagraphWords: ${m.avgParagraphWords ?? "-"}`,
+      `- aiRisk: ${m.aiRisk ?? "-"}`,
+      `- intentMatch: ${m.intentMatch ?? "-"}`,
+      `- transitionRate: ${m.transitionRate ?? "-"}`,
+      ``,
+      `Top issues:`,
+      rs || "-",
+      ``,
+      `Fix suggestions:`,
+      s || "-",
+    ];
+    detail.textContent = lines.join("\n");
+  }
+
+  function escapeHtml(str) {
+    return (str || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;" }[c]));
+  }
+
+  function shorten(str, n) {
+    str = str || "";
+    if (str.length <= n) return str;
+    return str.slice(0, n-1) + "…";
+  }
+
+  async function scan() {
+    const urls = parseUrls();
+    if (!urls.length) {
+      setStatus("Please add URLs");
+      return;
+    }
+    btnScan.disabled = true;
+    btnCsv.disabled = true;
+    setStatus("Scanning…");
+    summary.textContent = "";
+    renderDetail(null);
+    try {
+      const res = await fetch("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        console.error("scan_error", data);
+        setStatus("Scan failed");
+        return;
+      }
+      lastResults = (data.results || []).filter(r => r.ok);
+      const failed = (data.results || []).filter(r => !r.ok);
+      renderTable((data.results || []).map(r => r.ok ? r : r));
+      setStatus("Done");
+      btnCsv.disabled = !lastResults.length;
+      summary.textContent = `Scanned: ${data.count} | Success: ${lastResults.length} | Failed: ${failed.length} | Took: ${data.tookMs}ms`;
+    } catch (e) {
+      console.error("scan_exception", e);
+      setStatus("Scan exception");
+    } finally {
+      btnScan.disabled = false;
+    }
+  }
+
+  async function downloadCsv() {
+    if (!lastResults.length) return;
+    btnCsv.disabled = true;
+    setStatus("Preparing CSV…");
+    try {
+      const res = await fetch("/api/export_csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ results: lastResults })
+      });
+      const csv = await res.text();
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "contentguard_results.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatus("Done");
+    } catch (e) {
+      console.error("csv_exception", e);
+      setStatus("CSV failed");
+    } finally {
+      btnCsv.disabled = false;
+    }
+  }
+
+  btnScan.addEventListener("click", scan);
+  btnCsv.addEventListener("click", downloadCsv);
+  btnClearDetail.addEventListener("click", () => renderDetail(null));
+  btnSample.addEventListener("click", () => {
+    urlsEl.value = [
+      "https://blog.timesprime.com/categories/articles/top-10-scariest-horror-movies-of-bollywood-123677186",
+      "https://www.wikipedia.org/",
+      "https://www.imdb.com/"
+    ].join("\n");
+    setStatus("Sample loaded");
+  });
+</script>
+</body>
+</html>
